@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mluser
+          POSTGRES_PASSWORD: mlpass
+          POSTGRES_DB: feature_store
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate data & train
+        env:
+          FEATURE_STORE_URL: postgresql://mluser:mlpass@localhost:5432/feature_store
+          MLFLOW_TRACKING_URI: file:///tmp/mlruns
+        run: |
+          python src/generate_data.py
+          python -c "import pandas as pd; from src.features import upsert_features; upsert_features(pd.read_csv('data/raw/sales.csv'))"
+          python src/train.py
+
+      - name: MDD latency test
+        run: |
+          python scripts/generate_latency_samples.py
+          python scripts/mdd_latency_test.py
+
+      - name: Pytest
+        run: pytest -q
+
+      - name: Docker build
+        run: docker build -t demand-forecast-api:${{ github.sha }} .

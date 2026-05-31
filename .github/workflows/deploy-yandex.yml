@@ -1,0 +1,64 @@
+name: Deploy to Yandex Cloud
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  REGISTRY: cr.yandex
+  IMAGE_NAME: demand-forecast-api
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t ${{ env.IMAGE_NAME }}:${{ github.sha }} .
+
+      - name: Push to Yandex Container Registry
+        if: env.YC_SA_JSON_CREDENTIALS != ''
+        env:
+          YC_SA_JSON_CREDENTIALS: ${{ secrets.YC_SA_JSON_CREDENTIALS }}
+          YC_FOLDER_ID: ${{ secrets.YC_FOLDER_ID }}
+          YC_REGISTRY_ID: ${{ secrets.YC_REGISTRY_ID }}
+        run: |
+          echo "$YC_SA_JSON_CREDENTIALS" > key.json
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash -s -- -i /tmp/yc -n
+          export PATH="/tmp/yc/bin:$PATH"
+          yc config profile create ci
+          yc config set service-account-key key.json
+          yc config set folder-id "$YC_FOLDER_ID"
+          yc container registry configure-docker
+          docker tag ${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            ${{ env.REGISTRY }}/$YC_REGISTRY_ID/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          docker push ${{ env.REGISTRY }}/$YC_REGISTRY_ID/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Deploy Serverless Container revision
+        if: env.YC_SA_JSON_CREDENTIALS != ''
+        env:
+          YC_SA_JSON_CREDENTIALS: ${{ secrets.YC_SA_JSON_CREDENTIALS }}
+          YC_FOLDER_ID: ${{ secrets.YC_FOLDER_ID }}
+          YC_REGISTRY_ID: ${{ secrets.YC_REGISTRY_ID }}
+          YC_SERVERLESS_CONTAINER_ID: ${{ secrets.YC_SERVERLESS_CONTAINER_ID }}
+          FEATURE_STORE_URL: ${{ secrets.FEATURE_STORE_URL }}
+        run: |
+          export PATH="/tmp/yc/bin:$PATH"
+          IMAGE="${{ env.REGISTRY }}/$YC_REGISTRY_ID/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+          yc serverless container revision deploy \
+            --container-id "$YC_SERVERLESS_CONTAINER_ID" \
+            --image "$IMAGE" \
+            --cores 1 \
+            --memory 512MB \
+            --execution-timeout 30s \
+            --service-account-id "${{ secrets.YC_SA_ID }}" \
+            --environment MODEL_PATH=/app/models/model.joblib \
+            --environment FEATURE_STORE_URL="$FEATURE_STORE_URL" \
+            --environment MLFLOW_TRACKING_URI="${{ secrets.MLFLOW_TRACKING_URI }}"
+
+      - name: Skip cloud deploy (secrets not configured)
+        if: env.YC_SA_JSON_CREDENTIALS == ''
+        run: echo "Set YC_* secrets to enable Yandex Cloud deploy"

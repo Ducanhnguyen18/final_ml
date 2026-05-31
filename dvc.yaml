@@ -1,0 +1,22 @@
+stages:
+  generate:
+    cmd: python src/generate_data.py --output data/raw/sales.csv
+    outs:
+      - data/raw/sales.csv
+
+  features:
+    cmd: python -c "import pandas as pd; from src.features import upsert_features; upsert_features(pd.read_csv('data/raw/sales.csv'))"
+    deps:
+      - data/raw/sales.csv
+      - src/features.py
+
+  train:
+    cmd: python src/train.py --data data/raw/sales.csv --model-dir models
+    deps:
+      - data/raw/sales.csv
+      - src/train.py
+    outs:
+      - models/model.joblib
+    metrics:
+      - metrics.json:
+          cache: false
